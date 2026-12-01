@@ -1,0 +1,1161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MongoDB, Animated: Live Chunk Migration</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{
+    --bg:#f7f6f2; --card:#ffffff; --ink:#22211e; --muted:#6b6a64; --line:#d9d7cf;
+    --teal:#1d9e75; --teal-l:#e1f5ee; --amber:#ba7517; --amber-l:#faeeda;
+    --purple:#534ab7; --purple-l:#eeedfe; --coral:#d85a30; --coral-l:#faece7;
+    --red:#a32d2d; --red-l:#fcebeb; --blue:#185fa5; --blue-l:#e6f1fb;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  header{padding:18px 24px 6px}
+  h1{font-size:22px;font-weight:600;margin:0}
+  header p{margin:4px 0 0;color:var(--muted);max-width:980px}
+  main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:16px;padding:12px 24px 24px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+  svg text{font-family:inherit}
+  .panel-title{font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 8px}
+  #now{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--blue-l);border:1px solid #b5d4f4}
+  #now .msg{font-weight:600}
+  #now .src{font-family:var(--mono);font-size:12.5px;color:var(--blue)}
+  #now .lid{font-family:var(--mono);font-size:12.5px;color:var(--muted);text-align:right}
+  #controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+  button{font:inherit;font-size:13px;border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 10px;cursor:pointer}
+  button:hover{border-color:#999}
+  button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+  .chip{font-family:var(--mono);font-size:12px;padding:3px 8px}
+  #term{background:#1e1e1c;color:#e8e6df;border-radius:10px;padding:10px;font-family:var(--mono);font-size:12.5px;height:300px;overflow-y:auto;white-space:pre-wrap}
+  #term .in{color:#9fe1cb}
+  #term .err{color:#f09595}
+  #term .dim{color:#a9a79e}
+  #term .ok{color:#f5d38a}
+  #cmdrow{display:flex;gap:6px;margin-top:8px}
+  #cmd{flex:1;font-family:var(--mono);font-size:13px;padding:8px;border-radius:8px;border:1px solid var(--line)}
+  #log{font-family:var(--mono);font-size:12px;height:260px;overflow-y:auto;border-top:1px solid var(--line);margin-top:10px;padding-top:6px}
+  #log div{padding:2px 0;border-bottom:1px dashed #eee}
+  #log .who{display:inline-block;min-width:58px;font-weight:600}
+  #log .id{color:var(--muted)}
+  #log .f{color:var(--blue)}
+  .who-shard01{color:var(--purple)} .who-shard02{color:var(--teal)} .who-config{color:var(--amber)} .who-mongos{color:var(--muted)} .who-error{color:var(--red)}
+  #sources{font-size:13px;color:var(--muted)}
+  #sources code{font-family:var(--mono);font-size:12px;color:var(--ink)}
+  label{font-size:13px;color:var(--muted)}
+
+  /* kill tests table */
+  .intro{font-size:13px;color:var(--muted);margin:0 0 8px}
+  .intro code, #findings code, table.scen code{font-family:var(--mono);font-size:12px;color:var(--ink)}
+  .tablewrap{overflow-x:auto}
+  table.scen{width:100%;border-collapse:collapse;font-size:12.5px}
+  table.scen th{text-align:left;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);padding:6px;vertical-align:bottom}
+  table.scen td{border-bottom:1px solid #eee;padding:6px;vertical-align:top}
+  table.scen td.n{font-family:var(--mono);white-space:nowrap}
+  table.scen tr.running td{background:var(--blue-l)}
+  table.scen button{font-size:12px;padding:2px 8px;white-space:nowrap}
+  #scen-result{margin-top:10px;font-size:13px;padding:8px 10px;border-radius:8px;background:#f4f3ee;border:1px solid var(--line);display:none}
+  #scen-result b{font-weight:600}
+  #scen-result .grid{display:grid;grid-template-columns:auto 1fr 1fr;gap:2px 14px;margin-top:4px}
+  #scen-result .grid div{padding:1px 0}
+  #scen-result .h{color:var(--muted);font-size:12px}
+
+  /* findings */
+  #findings ol{margin:0;padding-left:20px}
+  #findings li{margin:0 0 12px;font-size:13.5px}
+  #findings .note{font-size:12px;color:var(--muted);margin-top:3px}
+  .try{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;align-items:center}
+  .try .lbl{font-size:11.5px;color:var(--muted);margin-right:2px}
+  .try .gap{font-size:11.5px;color:var(--muted);font-style:italic}
+  .try button{font-family:var(--mono);font-size:11px;padding:2px 6px;border-radius:6px}
+  .try button.scen{background:var(--blue-l);border-color:#b5d4f4;color:var(--blue)}
+  @media (max-width:1150px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>MongoDB, Animated: live chunk migration (moveRange)</h1>
+  <p>A chunk moves from the donor shard to the recipient while the cluster stays live: clone, catch up the writes that land during the copy, a short critical section, then the commit on the config server. Type commands on the right (or click one), write to the moving range mid-migration, set a failpoint, or kill a primary or the config server, and watch what each part does. The kill tests below replay what happened when a node died at each step. Source: <code>mongodb/mongo</code> tag <b>r8.0.34</b>.</p>
+</header>
+
+<main>
+<section>
+  <div class="card">
+    <svg id="stage" viewBox="0 0 1000 640" width="100%" role="img" aria-label="Sharded cluster: config server, mongos, donor and recipient shards">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker>
+      </defs>
+      <g id="g-static"></g>
+      <g id="g-dyn"></g>
+      <g id="g-fly"></g>
+    </svg>
+    <div id="now"><div class="msg" id="now-msg">Ready. Try: <code>moveRange 12 shard02</code></div><div class="lid" id="now-id"></div><div class="src" id="now-src">Nothing running.</div><div></div></div>
+    <div id="controls">
+      <button class="primary" id="btn-play">Pause</button>
+      <button id="btn-back" title="Step back (← key)">◀ Back</button>
+      <button id="btn-step" title="Step forward (→ key)">Step ▶</button>
+      <button id="btn-ff">Fast-forward 15 min (orphanCleanupDelaySecs)</button>
+      <label>Speed <input type="range" id="speed" min="150" max="2500" value="1100" step="50"></label>
+      <label id="clock">t = 0 s</label>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px" id="scenarios">
+    <div class="panel-title">Kill tests: what happened, and a replay of each</div>
+    <p class="intro">Each row is a test run against a real cluster with majority write concern and retryable writes. <code>shard01</code> is the donor and <code>shard02</code> the recipient, as in the animation. <b>▶ Replay</b> resets the demo and starts two clients writing, one to the moving range and one to the rest of the collection on the donor. It then runs <code>moveRange 12 shard02</code> and kills the same node at the same point. The demo's timings are simplified, so its stall lengths won't match the table. Pause and use <b>◀ Back</b> / <b>Step ▶</b> (or the ← → keys) to move through a replay in either direction.</p>
+    <div class="tablewrap"><table class="scen" id="scen-table">
+      <thead><tr><th></th><th>Scenario</th><th>What is killed, when</th><th>Interrupted attempt</th><th>Final owner</th><th>Longest write stall</th><th>Writes lost or doubled</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <div id="scen-result"></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <div class="panel-title">Event log (mongod log ids → source)</div>
+    <div id="log"></div>
+  </div>
+
+  <div class="card" style="margin-top:16px" id="sources">
+    <div class="panel-title">Source this demo follows (r8.0.34)</div>
+    Recipient, with line numbers from our checkout: <code>src/mongo/db/s/migration_destination_manager.cpp</code>: <code>start()</code> 545, <code>_migrateThread</code> 1263, <code>_migrateDriver</code> 1347 (steps 1–8), <code>startCommit</code> 789, <code>exitCriticalSection</code> 857, <code>_applyMigrateOp</code> 1947, <code>_flushPendingWrites</code> 2060, <code>awaitCriticalSectionReleaseSignalAndCompleteMigration</code> 2088, <code>restoreRecoveredMigrationState</code> 640; failpoints 410–421.
+    Clone batches: <code>migration_batch_fetcher.cpp</code>. Retryable-write history: <code>session_catalog_migration_destination.cpp</code>.<br>
+    Donor and commit: <code>migration_source_manager.cpp</code>, <code>migration_chunk_cloner_source.cpp</code>, <code>migration_coordinator.cpp</code>, <code>shardsvr_move_range_command.cpp</code>, <code>config/sharding_catalog_manager_chunk_operations.cpp</code>. Orphan cleanup: <code>range_deleter_service.cpp</code>. Donor-side function names and the commit/abort handling of range-deletion tasks are marked <b>(verify)</b> where we have not yet traced them line by line. Failover handling, traced in this checkout: donor step-up recovery in <code>migration_util.cpp</code> (<code>resumeMigrationCoordinationsOnStepUp</code> 535, <code>recoverMigrationCoordinations</code> 575, which bumps the chunk version with <code>_configsvrEnsureChunkVersionIsGreaterThan</code> and then checks ownership at 695); recipient step-up in <code>resumeMigrationRecipientsOnStepUp</code> 791; the donor's config commit in <code>migration_source_manager.cpp</code> <code>commitChunkMetadataOnConfig</code> 603 (3 attempts at 641, each waiting up to <code>defaultFindReplicaSetHostTimeoutMS</code> = 15 s for a config primary; on failure it clears filtering metadata at 662 and recovers asynchronously); donor failpoint <code>moveChunkHangAtStep4</code> at 514; <code>mongos</code> retries <code>moveRange</code> on retryable errors with no fixed limit (<code>cluster_move_range_cmd.cpp</code>, <code>Shard::runCommand</code> with <code>kIdempotent</code>).<br>
+    The findings and the kill-test table come from runs on a real cluster. Values that exist only in this demo: the client timeout (30 s, change it with <code>timeout N</code>) and one tick = 1 s of cluster time. Elections are instant here; in a real failover writes wait several seconds for a new primary (retryable writes retry through it), which is most of the stall in the table. The demo keeps every acknowledged write, so it models majority write concern. It does not model the <code>w: 1</code> rollback that a killed primary can cause.
+  </div>
+</section>
+
+<aside>
+  <div class="card">
+    <div class="panel-title">mongosh</div>
+    <div id="term"></div>
+    <div id="cmdrow"><input id="cmd" autocomplete="off" spellcheck="false" placeholder="type a command, Enter to run (help)"><button id="run">Run</button></div>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="card" style="margin-top:16px" id="findings">
+    <div class="panel-title">What the kill tests showed</div>
+    <p class="intro">Grey chips run commands in the demo (in order, left to right). Blue chips replay a kill test.</p>
+    <ol id="findings-list"></ol>
+  </div>
+</aside>
+</main>
+
+<script>
+/* =========================================================
+   SIMULATION (state + steps). Drawing is separate, below.
+   ========================================================= */
+const MDM = 'migration_destination_manager.cpp';
+const NDOCS = 24;              // _id 0..23 fit the grid
+const MAXKEY = Infinity, MINKEY = -Infinity;
+const ORPHAN_DELAY = 900;      // orphanCleanupDelaySecs (default 900)
+const COMMIT_GIVEUP = 45;      // 3 attempts (runCommandWithFixedRetryAttempts) × up to 15 s waiting for a config primary (defaultFindReplicaSetHostTimeoutMS)
+const MU = 'migration_util.cpp', MSM = 'migration_source_manager.cpp';
+const DONOR_FP = 'moveChunkHangAtStep4';
+
+let S;
+function freshState(){
+  const chunks=[ {min:MINKEY, max:12, shard:'shard01'}, {min:12, max:MAXKEY, shard:'shard01'} ];
+  return {
+    clock: 0, ticks: 0,
+    docs: { shard01: new Map(), shard02: new Map() },     // id -> version
+    chunks, version: 1,
+    router: { chunks: chunks.map(c=>({...c})), version: 1 },   // mongos's cached routing table
+    nodes: { shard01:[true,true,true], shard02:[true,true,true] },
+    primary: { shard01:0, shard02:0 },
+    config: { up:true, backAt:null },
+    crit: { shard01:null, shard02:null },                 // donor: 'catchup'|'commit'; recipient: 'writes'
+    tasks: [],                                           // range deletion tasks
+    blocked: [],                                         // client ops waiting
+    failpoints: new Set(),
+    mig: null, gen: null,
+    arriving: { shard01:new Set(), shard02:new Set() },
+    lastFailed: false,
+    // client-side bookkeeping
+    ledger: new Map(), acked: 0,                         // what every acknowledged write says each doc should be
+    txn: 0, lastWrite: null,                             // retryable writes: one session, increasing txnNumber
+    hist: { shard01:new Map(), shard02:new Map() },      // per shard: txnNumber -> write already executed
+    timeout: 30, maxStall: 0, timeouts: 0,
+    clients: [], scenario: null,
+  };
+}
+const other = s => s==='shard01' ? 'shard02' : 'shard01';
+const fmtKey = k => k===MINKEY ? 'MinKey' : k===MAXKEY ? 'MaxKey' : String(k);
+const inR = (id,min,max) => id>=min && id<max;
+const chunkFor = id => S.chunks.find(c => inR(id,c.min,c.max));
+const owns = (shard,id) => chunkFor(id).shard === shard;
+const routerOwner = id => S.router.chunks.find(c => inR(id,c.min,c.max)).shard;
+function refreshRouter(){ S.router={ chunks:S.chunks.map(c=>({...c})), version:S.version }; }
+function docState(shard,id){
+  if(!S.docs[shard].has(id)) return 'none';
+  if(owns(shard,id)) return 'owned';
+  const m=S.mig;
+  if(m && m.to===shard && inR(id,m.min,m.max) && !m.failed && m.r!=='kReady') return 'incoming';
+  return 'orphan';
+}
+function ev(who,msg,id,file,fn,line){ return {who,msg,id,file,fn,line}; }
+
+/* ---------- the migration, as one generator in true order ---------- */
+function* say(e){ yield e; yield* checkKill(); }
+function* wait(now,fast){ yield {quiet:true, now, fast:!!fast}; yield* checkKill(); }
+function* hangAt(fp){
+  if(!S.failpoints.has(fp)) return;
+  yield* say(ev(S.mig.to, `Failpoint ${fp} is on: recipient migrate thread pauses here`, null, MDM, 'MONGO_FAIL_POINT_DEFINE', fpLine[fp]));
+  while(S.failpoints.has(fp)){ S.mig.hang=fp; yield* wait(null); }
+  S.mig.hang=null;
+  yield* say(ev(S.mig.to, `Failpoint ${fp} turned off: continuing`, null, MDM, '_migrateDriver', fpLine[fp]));
+}
+const fpLine = { migrateThreadHangAtStep1:1457, migrateThreadHangAtStep2:1498, migrateThreadHangAtStep3:1566,
+  migrateThreadHangAtStep4:1609, migrateThreadHangAtStep5:1694, migrateThreadHangAfterSteadyTransition:1735,
+  migrateThreadHangAtStep6:1799, migrateThreadHangAtStep7:1810, failMigrationOnRecipient:1611 };
+
+class Abort { constructor(reason,retryable){ this.reason=reason; this.retryable=!!retryable; } }
+
+/* A scenario fires its kill at a named point in the first attempt. */
+function* point(name){
+  const sc=S.scenario;
+  if(!sc || sc.fired || sc.at!==name) return;
+  sc.fired=true;
+  if(sc.kill==='config') killConfig(sc.downFor); else killPrimary(sc.kill);
+  render();
+  yield* checkKill();
+}
+
+function* checkKill(){
+  const m=S.mig; if(!m) return;
+  if(m.killed.to){
+    m.killed.to=false;
+    if(m.recoveryDoc){
+      yield ev(m.to,'New recipient primary finds the recovery document on step-up (resumeMigrationRecipientsOnStepUp)','6064500',MDM,'restoreRecoveredMigrationState',683);
+      S.crit[m.to]='writes';
+      yield ev(m.to,'Re-acquires the recipient critical section and waits for the donor\'s decision (skipToCritSecTaken path)','6064501',MDM,'_migrateDriver',1895);
+      yield ev(m.to,'Recovered migration recipient','6064503',MDM,'_migrateDriver',1913);
+      if(!m.commitAcked) throw new Abort('recipient failed over before its reply to _recvChunkCommit reached the donor ("commit clone failed"); the recovered recipient keeps its critical section until the donor\'s abort decision releases it', true);
+    } else {
+      throw new Abort('recipient primary died before the recovery document was written, so the new primary has nothing to resume', true);
+    }
+  }
+  if(m.killed.from){
+    m.killed.from=false;
+    S.crit[m.from]='unknown'; m.donorDied=m.ds;
+    m.donorNote='primary killed here · the new primary has no MigrationSourceManager; step-up recovery decides';
+    yield ev(m.from,'Donor primary died. On step-up the new primary finds the config.migrationCoordinators doc with no decision, clears the collection\'s filtering metadata (every op on it now waits for recovery) and starts recovery',null,MU,'resumeMigrationCoordinationsOnStepUp',535);
+    yield ev(m.from,'Recovery: _configsvrEnsureChunkVersionIsGreaterThan bumps the chunk version on the config server (so a late commit from the old primary cannot land), then reads who owns the range',null,MU,'recoverMigrationCoordinations',614);
+    if(!m.committed) throw new Abort('donor failed over before the commit reached the config server; the new donor primary found the range still its own and decided: aborted', true);
+    m.donorRecovered=true; m.donorNote='primary killed here · step-up recovery decided: committed';
+    yield ev(m.from,'The range is no longer the donor\'s (keyBelongsToMe is false): decision = committed',null,MU,'recoverMigrationCoordinations',695);
+  }
+}
+
+function pullMods(){ const q=S.mig.mods; S.mig.mods=[]; return q; }
+function applyModsOnRecipient(mods){
+  const m=S.mig;
+  for(const op of mods){
+    if(!inR(op.id,m.min,m.max)) continue;            // _applyMigrateOp skips out-of-range docs (2016)
+    if(op.op==='delete'){ S.docs[m.to].delete(op.id); }
+    else { S.docs[m.to].set(op.id, op.v); fly(m.from,m.to,op.id,'mod'); }
+  }
+}
+
+function* commitWhileConfigDown(m){
+  const from=m.from;
+  m.phase='donor: commit attempts, config server down';
+  yield* say(ev(from,`The commit cannot reach a config primary. The donor makes up to 3 attempts, each waiting up to 15 s for a primary; reads and writes to the whole collection on ${from} stay blocked`,null,MSM,'commitChunkMetadataOnConfig → runCommandWithFixedRetryAttempts',641));
+  let w=0;
+  while(!S.config.up && w<COMMIT_GIVEUP){
+    w++;
+    yield* wait({who:from,msg:`Commit attempt ${Math.min(3,Math.floor((w-1)/15)+1)} of 3: config server down ${w} s so far (gives up after about ${COMMIT_GIVEUP} s). Whole collection blocked on ${from}.`,file:MSM,fn:'runCommandWithFixedRetryAttempts',line:641},true);
+  }
+  if(S.config.up){ yield* say(ev(from,'Config server is back within the attempts: the commit goes through',null,MSM,'commitChunkMetadataOnConfig',641)); return; }
+  S.crit[from]='unknown'; m.phase='donor: commit failed, outcome unknown'; m.ds='kDone';
+  m.donorNote='commit failed · _cleanupOnError ended it; recovery decides the outcome';
+  yield* say(ev(from,'Commit failed (FailedToSatisfyReadPreference). The donor cannot tell whether it landed, so it releases the critical section but clears its filtering metadata: every op on the collection must refresh first, and a refresh runs migration recovery, which needs the config server',null,MSM,'commitChunkMetadataOnConfig: clearFilteringMetadata + asyncRecoverMigrationUntilSuccessOrStepDown',662));
+  while(!S.config.up){
+    yield* wait({who:from,msg:`Outcome unknown: ops on the collection wait for migration recovery, which waits for the config server. Whole collection still blocked on ${from}.`,file:'shard_filtering_metadata_refresh.cpp',fn:'recoverRefreshCollectionPlacementVersion → recoverMigrationCoordinations',line:439},true);
+  }
+  yield* say(ev(from,'Config server is back. Recovery bumps the chunk version (_configsvrEnsureChunkVersionIsGreaterThan) so the old commit can never land, then reads ownership',null,MU,'recoverMigrationCoordinations',614));
+  yield* say(ev(from,`[${fmtKey(m.min)}, ${fmtKey(m.max)}) still belongs to ${from} → decision: aborted`,null,MU,'recoverMigrationCoordinations',695));
+  throw new Abort('commit failed: FailedToSatisfyReadPreference (no config primary). Not a retryable error, so mongos returns it; recovery later aborted the migration', false);
+}
+
+function* migration(min,max,from,to,attempt){
+  const m = S.mig = { min,max,from,to,attempt, r:'kReady', mods:[], tracking:false, coordDoc:false, recoveryDoc:false,
+                      committed:false, commitAcked:false, failed:false, donorRecovered:false, ds:null, donorDied:null, donorNote:'', killed:{from:false,to:false}, hang:null, phase:'donor: starting' };
+  const overlap = () => S.tasks.some(t=>t.shard===to && t.min<max && min<t.max);
+  try{
+    yield* say(ev('mongos',`moveRange {_id: ${fmtKey(min)}} → {_id: ${fmtKey(max)}}${attempt>1?` (attempt ${attempt})`:''}: mongos → config server → donor _shardsvrMoveRange`,null,'shardsvr_move_range_command.cpp','_shardsvrMoveRange'));
+    m.ds='kCreated';
+    yield* say(ev(from,'Starting chunk migration donation','22016','migration_source_manager.cpp','MigrationSourceManager::MigrationSourceManager'));
+    m.coordDoc=true;
+    S.tasks.push({shard:from,min,max,pending:true,readyAt:null,why:'donor'});
+    yield* say(ev(from,'Writes its migration coordinator doc (config.migrationCoordinators) and a pending range-deletion task for the range it is giving away',null,'migration_coordinator.cpp','MigrationCoordinator::startMigration (verify)'));
+    m.tracking=true; m.phase='donor: cloner tracking writes'; m.ds='kCloning';
+    yield* say(ev(from,'Cloner starts recording every write to the range, then sends _recvChunkStart to the recipient',null,'migration_chunk_cloner_source.cpp','MigrationChunkClonerSource::startClone'));
+
+    /* ----- recipient ----- */
+    yield* say(ev(to,'_recvChunkStart → start() spawns the migrate thread',null,MDM,'MigrationDestinationManager::start',633));
+    yield* say(ev(to,'Starting receiving end of chunk migration','22000',MDM,'_migrateDriver',1375));
+    yield* say(ev(to,'Fetches the collection UUID, options and indexes from the donor (listCollections, listIndexes)',null,MDM,'getCollectionOptions / getCollectionIndexes',1396));
+
+    // Step 1: wait for overlapping range deletions
+    if(overlap()){
+      yield* say(ev(to,'Migration paused because the requested range overlaps with a range already scheduled for deletion','22001',MDM,'_migrateDriver (step 1)',1421));
+      while(overlap()) yield* wait({who:to,msg:'Step 1: waiting for the range deleter to finish the overlapping range (if it is waiting on orphanCleanupDelaySecs, try advance 900)',file:MDM,fn:'_migrateDriver (step 1)',line:1421});
+    }
+    yield* say(ev(to,'Step 1: no old deletion overlaps the incoming range',null,MDM,'_migrateDriver (step 1)',1411));
+    yield* hangAt('migrateThreadHangAtStep1');
+
+    yield* say(ev(to,'Step 2: creates the collection with the donor\'s UUID, plus its indexes',null,MDM,'_cloneCollectionIndexesAndOptions',1487));
+    yield* hangAt('migrateThreadHangAtStep2');
+
+    const stray=[...S.docs[to].keys()].filter(id=>inR(id,min,max));
+    if(stray.length) throw new Abort(`found existing document _id ${stray[0]} in the range on the recipient (log 11365900, line 1520)`, false);
+    yield* say(ev(to,'Pre-clone check: no stray documents already in the range',null,MDM,'checkForExistingDocumentsInRange',1505));
+
+    S.tasks.push({shard:to,min,max,pending:true,readyAt:null,why:'recipient'});
+    yield* say(ev(to,'Step 3: persists a pending range-deletion task for the incoming range (CleanWhen kNow), before copying anything',null,MDM,'_migrateDriver (step 3)',1536));
+    yield* hangAt('migrateThreadHangAtStep3');
+
+    // Step 4: clone
+    m.r='kClone'; m.phase='donor: serving _migrateClone, recording writes';
+    yield* say(ev(to,'Chunk migration data fetch start','6718405','migration_batch_fetcher.cpp','MigrationBatchFetcher::fetchAndScheduleInsertion'));
+    const snapshot=[...S.docs[from].keys()].filter(id=>inR(id,min,max)).sort((a,b)=>a-b);
+    for(let i=0;i<snapshot.length;i+=4){
+      const batch=snapshot.slice(i,i+4).filter(id=>S.docs[from].has(id));
+      batch.forEach(id=>{ S.docs[to].set(id,S.docs[from].get(id)); fly(from,to,id,'clone'); });
+      yield* say(ev(to,`Step 4: _migrateClone batch → inserted _id ${batch.join(', ')||'(none)'}`,null,'migration_batch_fetcher.cpp','_migrateClone batch'));
+    }
+    yield* say(ev(to,`Chunk migration initial clone complete (${snapshot.length} docs)`,'6718404','migration_batch_fetcher.cpp','MigrationBatchFetcher'));
+    yield* point('afterClone');
+    yield* hangAt('migrateThreadHangAtStep4');
+    if(S.failpoints.has('failMigrationOnRecipient')) throw new Abort('failMigrationOnRecipient failpoint (line 1611)', false);
+
+    // Step 5: catch-up
+    m.r='kCatchup'; m.phase='donor: serving _transferMods';
+    while(true){
+      const mods=pullMods();
+      if(!mods.length){ yield* say(ev(to,'Step 5: _transferMods returned an empty batch → catch-up ends',null,MDM,'_migrateDriver (step 5)',1642)); break; }
+      applyModsOnRecipient(mods);
+      yield* say(ev(to,`Step 5: _transferMods batch of ${mods.length} → applied: ${mods.map(o=>o.op+' '+o.id).join(', ')}`,null,MDM,'_applyMigrateOp',1947));
+    }
+    yield* hangAt('migrateThreadHangAtStep5');
+    yield* say(ev(to,'Waiting for replication to catch up before entering critical section','22004',MDM,'_migrateDriver',1701));
+    yield* say(ev(to,'Chunk data replicated successfully.','22005',MDM,'_migrateDriver',1720));
+
+    // Step 6: steady
+    m.r='kSteady'; m.phase='donor: waiting for recipient to be steady';
+    yield* say(ev(to,'Step 6: state = kSteady; polls _transferMods every 10 ms and waits for the donor\'s commit',null,MDM,'_migrateDriver (step 6)',1734));
+    yield* hangAt('migrateThreadHangAfterSteadyTransition');
+    let quiet=0, donorPaused=false;
+    // The donor enters the critical section once the recipient is steady and little is left to send
+    // (here: at most 2 mods per poll, twice in a row), not when writes stop.
+    while(quiet<2 || S.failpoints.has(DONOR_FP)){
+      const mods=pullMods();
+      if(mods.length){
+        applyModsOnRecipient(mods);
+        if(mods.length>2) quiet=0; else if(!S.failpoints.has(DONOR_FP)) quiet++;
+        if(quiet>=2) m.ds='kCloneCaughtUp';
+        yield* say(ev(to,`kSteady: applied ${mods.length} more mod(s): ${mods.map(o=>o.op+' '+o.id).join(', ')}`+(donorPaused?' (donor is paused; recipient keeps pulling)':''),null,MDM,'_applyMigrateOp',1764));
+      } else if(S.failpoints.has(DONOR_FP)){
+        if(!donorPaused){
+          donorPaused=true; m.phase=`donor: paused at ${DONOR_FP}`; m.ds='kCloneCaughtUp';
+          yield* say(ev(from,`Failpoint ${DONOR_FP} is on: donor pauses after awaitUntilCriticalSectionIsAppropriate, before the critical section. Writes still go to the donor, and the recipient keeps pulling them`,null,MSM,`awaitToCatchUp: ${DONOR_FP}`,514));
+        } else {
+          yield* wait({who:from,msg:`Donor paused at ${DONOR_FP}. Writes are accepted; the recipient keeps pulling them every 10 ms. Turn the failpoint off to continue.`,file:MDM,fn:'_migrateDriver (step 6)',line:1764});
+        }
+      } else {
+        quiet++; if(quiet>=2) m.ds='kCloneCaughtUp';
+        yield* say(ev(from,'Donor polls _recvChunkStatus and waits until the recipient is steady with little left to send',null,'migration_chunk_cloner_source.cpp','awaitUntilCriticalSectionIsAppropriate'));
+      }
+    }
+    if(donorPaused) yield* say(ev(from,`Failpoint ${DONOR_FP} turned off: donor continues`,null,MSM,`awaitToCatchUp: ${DONOR_FP}`,514));
+
+    // Donor critical section (catch-up phase: blocks writes)
+    S.crit[from]='catchup'; m.phase='donor: critical section (writes blocked)'; m.ds='kCriticalSection';
+    yield* say(ev(from,'Migration successfully entered critical section (writes to the whole collection on the donor now wait; reads still work)','22017','migration_source_manager.cpp','MigrationSourceManager::enterCriticalSection'));
+    yield* point('inCritSec');
+    yield* say(ev(from,'Sends _recvChunkCommit to the recipient',null,'migration_chunk_cloner_source.cpp','MigrationChunkClonerSource::commitClone'));
+    m.r='kCommitStart';
+    yield* say(ev(to,'startCommit(): state = kCommitStart',null,MDM,'startCommit',832));
+    const last=pullMods(); applyModsOnRecipient(last);
+    yield* say(ev(to,`At least one transfer after kCommitStart (${last.length} mod(s)) so nothing written before the lock is lost`,null,MDM,'_migrateDriver (step 6)',1746));
+    yield* say(ev(to,'Migration commit succeeded flushing to secondaries','22008',MDM,'_flushPendingWrites',2078));
+    yield* hangAt('migrateThreadHangAtStep6');
+    let n=0; for(const [t,w] of S.hist[from]) if(inR(w.id,min,max)){ S.hist[to].set(t,w); n++; }
+    yield* say(ev(to,`Step 7: retryable-write and transaction history from the donor is fully applied (${n} entr${n===1?'y':'ies'} for this range), so a retried write is recognised on the recipient`,'5087100','session_catalog_migration_destination.cpp','SessionCatalogMigrationDestination'));
+    yield* hangAt('migrateThreadHangAtStep7');
+    m.recoveryDoc=true;
+    yield* say(ev(to,'Persists the recipient recovery document (survives a failover from here on)','5899113',MDM,'persistMigrationRecipientRecoveryDocument',1819));
+    S.crit[to]='writes'; m.r='kEnteredCritSec';
+    yield* say(ev(to,'Entered migration recipient critical section','5899114',MDM,'acquireRecoverableCriticalSectionBlockWrites',1839));
+    m.commitAcked=true; if(!m.donorDied) m.ds='kCloneCompleted';
+    yield* say(ev(to,'startCommit() sees kEnteredCritSec and returns OK: the donor gets its _recvChunkCommit reply',null,MDM,'startCommit',848));
+
+    // Commit on the config server
+    S.crit[from]='commit'; m.phase='donor: commit phase (reads blocked too)'; if(!m.donorDied) m.ds='kCommittingOnConfig';
+    yield* say(ev(from,'Commit phase: donor blocks reads as well, then sends the commit to the config server',null,'migration_source_manager.cpp','commitChunkMetadataOnConfig'));
+    yield* point('commitSend');
+    if(!S.config.up) yield* commitWhileConfigDown(m);
+    const c=S.chunks.find(c=>c.min===min && c.max===max); c.shard=to; S.version++; m.committed=true;
+    yield* say(ev('config',`_configsvrCommitChunkMigration: config.chunks now says [${fmtKey(min)}, ${fmtKey(max)}) → ${to} (placement version ${S.version}|0). Ownership changes here, and only here.`,null,'config/sharding_catalog_manager_chunk_operations.cpp','ShardingCatalogManager::commitChunkMigration'));
+    yield* point('afterConfigCommit');
+    if(!m.donorRecovered) yield* say(ev(from,'Migration succeeded and updated collection placement version','22018','migration_source_manager.cpp','MigrationSourceManager::commitChunkMetadataOnConfig'));
+    S.crit[from]=null;
+    yield* say(ev(from,'Exiting commit critical section → Finished critical section. Stale routers that send here now get StaleConfig and refresh','6107801 / 6107802','migration_source_manager.cpp','MigrationSourceManager'));
+
+    // Decision
+    S.tasks=S.tasks.filter(t=>!(t.shard===to && t.why==='recipient' && t.min===min));
+    const dt=S.tasks.find(t=>t.shard===from && t.why==='donor' && t.min===min); if(dt){dt.pending=false; dt.readyAt=S.clock+ORPHAN_DELAY;}
+    if(!m.donorDied) m.ds='kDone';
+    yield* say(ev(from,`MigrationCoordinator delivering decision to self and to recipient: committed → recipient's pending task deleted, donor's task ready after orphanCleanupDelaySecs = ${ORPHAN_DELAY} s (verify)`,'23893','migration_coordinator.cpp','MigrationCoordinator::completeMigration'));
+    m.r='kExitCritSec';
+    yield* say(ev(to,'exitCriticalSection(): signal received, refreshes filtering metadata',null,MDM,'awaitCriticalSectionReleaseSignalAndCompleteMigration',2095));
+    S.crit[to]=null;
+    yield* say(ev(to,'Exited migration recipient critical section','5899108',MDM,'awaitCriticalSectionReleaseSignalAndCompleteMigration',2138));
+    m.recoveryDoc=false;
+    yield* say(ev(to,'Deletes the recovery document',null,MDM,'deleteMigrationRecipientRecoveryDocument',2151));
+    m.r='kDone';
+    yield* say(ev(to,'clearReceiveChunk','5004703','active_migrations_registry.cpp','ScopedReceiveChunk'));
+    m.coordDoc=false;
+    yield ev(from,'Migration finished. Donor still holds its old copy as orphans until the range deleter runs.','7627801','shardsvr_move_range_command.cpp','_shardsvrMoveRange');
+    S.mig=null; S.lastFailed=false;
+    return {ok:true};
+  } catch(e){
+    if(!(e instanceof Abort)) throw e;
+    return yield* abortPath(m,e);
+  }
+}
+
+function* abortPath(m,e){
+  m.failed=true; m.r='kFail'; S.lastFailed=true;
+  if(!m.donorDied){ m.ds='kDone'; if(!m.donorNote) m.donorNote='aborted: _cleanupOnError → kDone'; }
+  else m.donorNote='primary killed here · step-up recovery decided: aborted';
+  yield ev('error','Error during migration: '+e.reason,'21998',MDM,'_setStateFail',465);
+  S.crit[m.from]=null; S.crit[m.to]=null;
+  S.tasks=S.tasks.filter(t=>!(t.shard===m.from && t.why==='donor' && t.min===m.min));
+  const rt=S.tasks.find(t=>t.shard===m.to && t.why==='recipient' && t.min===m.min && t.pending);
+  if(rt){ rt.pending=false; rt.readyAt=S.clock; }
+  yield ev(m.from,'MigrationCoordinator delivering decision: aborted → donor keeps the range; donor\'s task deleted; recipient\'s task made ready so it deletes its partial copy'+(rt?' (CleanWhen kNow, line 1542)':' (recipient never wrote one)')+' (verify)','23893','migration_coordinator.cpp','MigrationCoordinator::completeMigration');
+  m.coordDoc=false; m.recoveryDoc=false;
+  yield ev(m.from,'Migration attempt failed. config.chunks unchanged: range still on '+m.from,null,'shardsvr_move_range_command.cpp','_shardsvrMoveRange');
+  S.mig=null;
+  return {ok:false, retryable:e.retryable, reason:e.reason};
+}
+
+/* The moveRange command as the client sees it: mongos retries retryable failures. */
+function* moveRangeCmd(min,max,from,to){
+  const attempts=[];
+  // Shard::runCommand with RetryPolicy::kIdempotent loops for as long as the error is retryable.
+  for(let a=1;a<=20;a++){
+    const res=yield* migration(min,max,from,to,a);
+    attempts.push(res);
+    if(res.ok || !res.retryable) break;
+    yield ev('mongos',`Attempt ${a} failed with a retryable error. mongos retries moveRange (attempt ${a+1}); the client has not been told anything`,null,'cluster_move_range_cmd.cpp → Shard::runCommand (kIdempotent)');
+  }
+  const last=attempts[attempts.length-1];
+  if(last.ok){
+    term(`moveRange reply: { ok: 1 }`,'ok');
+    if(attempts.length>1) term(`(The reply is ok, but attempt 1 aborted. Only the event log shows it.)`,'dim');
+  } else {
+    term(`moveRange reply: MongoServerError: ${last.reason}`,'err');
+  }
+  if(S.scenario){ S.scenario.attempts=attempts; S.scenario.cmdDone=true; }
+}
+
+/* ---------- client operations through mongos ---------- */
+// Returns null if the op has to wait, else {text, cls}.
+function tryOp(b){
+  let target=routerOwner(b.id);
+  for(let hop=0;hop<3;hop++){
+    if(!S.nodes[target].some(x=>x)) return {text:`MongoServerError: no primary for ${target}`,cls:'err'};
+    const cs=S.crit[target];
+    if(cs && (b.op!=='find' || cs!=='catchup' && cs!=='writes')){
+      b.shard=target; b.why = cs==='unknown' ? 'filtering metadata unknown until migration recovery finishes' : b.op==='find' ? 'reads blocked in the commit phase' : 'critical section blocks writes to the whole collection';
+      return null;
+    }
+    if(owns(target,b.id)) break;
+    if(!S.config.up){ b.shard=target; b.why='StaleConfig, and mongos cannot refresh while the config server is down'; return null; }
+    log(ev('mongos',`StaleConfig from ${target} for _id ${b.id} → mongos refreshes its routing table (v${S.router.version}|0 → v${S.version}|0) and retries`,null,'(stale router)'));
+    refreshRouter(); target=routerOwner(b.id);
+  }
+  b.shard=target;
+  if(b.op==='find'){
+    const v=S.docs[target].get(b.id);
+    return {text: v===undefined ? 'null' : `{ _id: ${b.id}, v: ${v} }   (served by ${target}; orphans are filtered out)`};
+  }
+  if(b.retry && S.hist[target].has(b.txn))
+    return {text:`{ acknowledged: true }  returned from ${target}'s retryable-write history (txnNumber ${b.txn}); not applied again`};
+  const has=S.docs[target].has(b.id);
+  if(b.op==='insert' && has) return {text:`MongoServerError: E11000 duplicate key {_id: ${b.id}}`,cls:'err'};
+  if(b.op!=='insert' && !has) return {text:`{ acknowledged: true, matchedCount: 0 } (no _id ${b.id} on ${target})`,cls:'dim'};
+  if(b.op==='delete') S.docs[target].delete(b.id);
+  else if(b.op==='insert') S.docs[target].set(b.id,0);
+  else S.docs[target].set(b.id,S.docs[target].get(b.id)+1);
+  // what the client now believes, independent of the shards
+  if(b.op==='delete') S.ledger.delete(b.id);
+  else if(b.op==='insert') S.ledger.set(b.id,0);
+  else S.ledger.set(b.id,(S.ledger.get(b.id) ?? 0)+1);
+  S.acked++;
+  S.hist[target].set(b.txn,{op:b.op,id:b.id});
+  pulse(target,b.id);
+  let note='';
+  const m=S.mig;
+  if(m && m.tracking && target===m.from && inR(b.id,m.min,m.max) && !m.failed){
+    m.mods.push({op:b.op,id:b.id,v:S.docs[target].get(b.id)});
+    note=' → cloner buffers it for _transferMods';
+    log(ev(m.from,`${b.op} _id ${b.id}${b.client?' (client '+b.client.name+')':''} applied on donor; recorded for the recipient (onInsertOp/onUpdateOp/onDeleteOp)`,null,'migration_chunk_cloner_source.cpp','MigrationChunkClonerSource'));
+  } else if(!b.client){
+    log(ev('mongos',`${b.op} _id ${b.id} → routed to ${target}`,null,'(routing table cached from config.chunks)'));
+  }
+  return {text:`{ acknowledged: true } on ${target}${note}`};
+}
+function submit(op,id,client,retryOf){
+  const b={ op,id,client, t0:S.clock, deadline:S.clock+S.timeout,
+            txn: op==='find' ? null : (retryOf ? retryOf.txn : ++S.txn), retry:!!retryOf };
+  if(op!=='find' && !retryOf && !client) S.lastWrite={op,id,txn:b.txn};
+  if(client) client.busy=true;
+  const r=tryOp(b);
+  if(r){ finish(b,r); return; }
+  S.blocked.push(b);
+  const who=client?`client ${client.name}: `:'';
+  log(ev('mongos',`${who}${op} _id ${id} waits on ${b.shard} (${b.why})`,null,'(blocked)'));
+  if(!client) term(`… ${op} {_id: ${id}} is waiting on ${b.shard}: ${b.why} (client timeout ${S.timeout} s)`,'dim');
+}
+function finish(b,r){
+  const waited=S.clock-b.t0;
+  if(waited>S.maxStall) S.maxStall=waited;
+  if(b.client){
+    b.client.busy=false; b.client.next=S.clock+2;
+    if(waited>0 || r.cls==='err') term(`client ${b.client.name}: ${b.op} {_id: ${b.id}} ${waited?`waited ${waited} s, then `:''}${r.text}`, r.cls||'');
+  } else {
+    term(r.text+(waited?`   (after waiting ${waited} s)`:''), r.cls);
+  }
+}
+function retryBlocked(){
+  if(!S.blocked.length) return;
+  const keep=[];
+  for(const b of S.blocked){
+    if(S.clock>=b.deadline){
+      const waited=S.clock-b.t0;
+      S.timeouts++; if(waited>S.maxStall) S.maxStall=waited;
+      if(b.client){ b.client.busy=false; b.client.next=S.clock+2; }
+      term(`${b.client?'client '+b.client.name+': ':''}MongoServerError[MaxTimeMSExpired]: ${b.op} {_id: ${b.id}} gave up after ${waited} s. It was not applied.`,'err');
+      log(ev('error',`${b.op} _id ${b.id} timed out after ${waited} s waiting on ${b.shard}; not applied`,null,'(client timeout)'));
+      continue;
+    }
+    const r=tryOp(b);
+    if(r) finish(b,r); else keep.push(b);
+  }
+  S.blocked=keep;
+}
+
+/* ---------- background clients (used by the kill-test replays) ---------- */
+function startWorkload(){
+  S.clients=[
+    { name:'A', ids:[13,15,17,19,12,14,16,18], i:0, busy:false, next:S.clock+1, stop:false },   // the moving range
+    { name:'B', ids:[3,6,9,1,4,7], i:0, busy:false, next:S.clock+2, stop:false },                 // the rest of the collection on the donor
+  ];
+}
+function workloadTick(){
+  for(const c of S.clients){
+    if(c.busy || c.stop || S.clock<c.next) continue;
+    submit('update', c.ids[c.i++ % c.ids.length], c);
+  }
+}
+function scenarioTick(){
+  const sc=S.scenario;
+  if(!sc || !sc.cmdDone || sc.finished) return;
+  S.clients.forEach(c=>c.stop=true);
+  if(S.clients.every(c=>!c.busy)) finishScenario();
+}
+
+/* ---------- range deleter ---------- */
+function rangeDeleterTick(){
+  for(const t of [...S.tasks]){
+    if(t.pending || t.readyAt===null || S.clock<t.readyAt) continue;
+    if(!S.nodes[t.shard].some(x=>x)) continue;
+    const ids=[...S.docs[t.shard].keys()].filter(id=>inR(id,t.min,t.max) && !owns(t.shard,id)).slice(0,4);
+    if(ids.length){ ids.forEach(id=>S.docs[t.shard].delete(id));
+      log(ev(t.shard,`Range deleter removed ${t.why==='recipient'?'the partial copy':'orphans'} _id ${ids.join(', ')}`,null,'range_deleter_service.cpp','RangeDeleterService')); }
+    else { S.tasks.splice(S.tasks.indexOf(t),1);
+      log(ev(t.shard,`Range [${fmtKey(t.min)}, ${fmtKey(t.max)}) clean; range-deletion task removed`,null,'range_deleter_service.cpp','RangeDeleterService')); }
+  }
+}
+
+/* ---------- node kill ---------- */
+function killPrimary(shard){
+  const p=S.primary[shard]; S.nodes[shard][p]=false;
+  const next=S.nodes[shard].findIndex(x=>x);
+  log(ev('error',`${shard} primary (node ${p+1}) killed`,null,'(SIGKILL)'));
+  if(next<0){ term(`${shard} has no healthy nodes left. Use: restart ${shard}`,'err'); return; }
+  S.primary[shard]=next;
+  log(ev(shard,`Election: node ${next+1} becomes primary; migration work on the old primary is lost`,null,'(replica set failover)'));
+  const m=S.mig;
+  if(m){ if(m.to===shard) m.killed.to=true; if(m.from===shard) m.killed.from=true; }
+  term(`killed ${shard} node ${p+1}; node ${next+1} is the new primary`);
+}
+function killConfig(downFor){
+  S.config.up=false; S.config.backAt = downFor ? S.clock+downFor : null;
+  log(ev('error',`config server killed${downFor?`; it comes back in ${downFor} s`:''}`,null,'(SIGKILL)'));
+  term(`killed the config server${downFor?` (back in ${downFor} s)`:'. Use: restart config'}`);
+}
+function restartConfig(){
+  S.config.up=true; S.config.backAt=null;
+  log(ev('config','Config server is back up',null,'(restart)'));
+  term('config server: up');
+}
+
+/* ---------- scheduler ---------- */
+let paused=false, delay=1100, timer=null, lastFast=false;
+function tick(force){
+  if(paused && !force) return false;
+  S.clock+=1; S.ticks+=1;
+  if(S.config.backAt!==null && S.clock>=S.config.backAt) restartConfig();
+  retryBlocked();
+  rangeDeleterTick();
+  workloadTick();
+  let fast=false;
+  if(S.gen){
+    const r=S.gen.next();
+    if(r.done){ S.gen=null; }
+    else if(!r.value.quiet){ log(r.value); showNow(r.value); }
+    else {
+      fast=r.value.fast;
+      showNow(r.value.now || {who:S.mig?S.mig.to:'',msg:`Hanging at failpoint ${S.mig&&S.mig.hang}. Turn it off to continue, or kill a primary.`,file:MDM,fn:'_migrateDriver',line:S.mig?fpLine[S.mig.hang]:''});
+    }
+  }
+  scenarioTick();
+  // after stepping back, stepping forward again re-applies the commands that were typed at this step
+  while(!replaying && TL.future.length && TL.future[0].at===S.ticks){ run(TL.future.shift().cmd,{redo:true}); }
+  if(!replaying) render();
+  return fast;
+}
+// Long waits (config server outage) run at a faster pace so a 75 s outage doesn't take 75 s of real time.
+function loop(){ clearTimeout(timer); timer=setTimeout(()=>{ lastFast=tick(); loop(); }, lastFast?Math.min(delay,120):delay); }
+
+/* =========================================================
+   STEPPING BACK
+   Everything here is deterministic, so going back one step rebuilds the run
+   from its start (the reset or the kill-test setup) up to the earlier step,
+   re-applying the commands typed along the way at the steps they were typed.
+   ========================================================= */
+let TL={ base:null, cmds:[], future:[], termStart:'' };   // base: kill-test id or null (last reset); termStart: mongosh output when the run began
+let replaying=false;
+const NOT_RECORDED=/^(step|back|play|pause|reset|help)$|^scenario\s/;
+function stepBack(){
+  setPaused(true);
+  if(S.ticks===0){ term('Already at the start of this run (the last reset or kill-test start).','dim'); return; }
+  goToStep(S.ticks-1);
+}
+function goToStep(target){
+  const all=TL.cmds.concat(TL.future);
+  const past=all.filter(c=>c.at<=target), fut=all.filter(c=>c.at>target);
+  const base=TL.base, termStart=TL.termStart;
+  replaying=true;
+  try{
+    $('term').innerHTML=termStart;
+    if(base) runScenario(base,true); else init();
+    let i=0;
+    for(let k=0;k<=target;k++){
+      while(i<past.length && past[i].at===k){ run(past[i].cmd); i++; }
+      if(k<target) tick(true);
+    }
+  } finally { replaying=false; }
+  TL={ base, cmds:past, future:fut, termStart };
+  $('term').scrollTop=1e9;
+  if(base && S.scenario && !S.scenario.finished) document.querySelectorAll('#scen-table tr').forEach(tr=>tr.classList.toggle('running', tr.dataset.id===base));
+  render();
+}
+
+/* =========================================================
+   KILL-TEST SCENARIOS (results from the real-cluster runs)
+   ========================================================= */
+const SCEN=[
+  {id:'recipient-clone', what:'Recipient primary, after cloning', attempt:'aborted', owner:'shard02 (mongos retried; retry committed)', stall:'7 s', lost:'none', at:'afterClone', kill:'shard02'},
+  {id:'donor-clone', what:'Donor primary, after the recipient cloned', attempt:'aborted (decided by the new donor primary)', owner:'shard02 (mongos retried)', stall:'12 s', lost:'none', at:'afterClone', kill:'shard01'},
+  {id:'donor-critsec', what:'Donor primary, inside the critical section', attempt:'aborted (new donor primary)', owner:'shard02 (mongos retried)', stall:'12 s', lost:'none', at:'inCritSec', kill:'shard01'},
+  {id:'donor-commit', what:'Donor primary, after the config commit, before the donor recorded it', attempt:'committed (new donor primary)', owner:'shard02', stall:'10 s', lost:'none', at:'afterConfigCommit', kill:'shard01'},
+  {id:'config-commit', what:'Config server as the commit is sent; back after 8 s', attempt:'committed', owner:'shard02', stall:'11 s', lost:'none', at:'commitSend', kill:'config', downFor:8},
+  {id:'config-commit-long', what:'Config server as the commit is sent; back after 75 s', attempt:'aborted', owner:'shard01', stall:'61 s (2 writes returned errors and were not applied)', lost:'none', at:'commitSend', kill:'config', downFor:75},
+];
+
+function runScenario(id,rebuilding){
+  const sc=SCEN.find(s=>s.id===id);
+  if(!sc){ term('Unknown scenario. Known: '+SCEN.map(s=>s.id).join(', '),'err'); return; }
+  if(!rebuilding) TL={ base:id, cmds:[], future:[], termStart:$('term').innerHTML };
+  init();
+  term(`> scenario ${id}`,'in');
+  term(`Replaying ${id}: ${sc.what}. Client A writes to [12, MaxKey), client B to [MinKey, 12), the whole time.`,'dim');
+  S.scenario={...sc, fired:false, cmdDone:false, finished:false, attempts:[]};
+  startWorkload();
+  run('moveRange 12 shard02',{norecord:true});
+  if(!rebuilding) setPaused(false);
+  document.querySelectorAll('#scen-table tr').forEach(tr=>tr.classList.toggle('running', tr.dataset.id===id));
+  const box=$('scen-result'); box.style.display='block';
+  box.innerHTML=`<b>Replaying ${id}…</b> Watch the stage, then the summary appears here and in mongosh.`;
+  render();
+}
+function finishScenario(){
+  const sc=S.scenario; sc.finished=true;
+  const at=sc.attempts, first=at[0]||{}, last=at[at.length-1]||{};
+  const owner=chunkFor(12).shard;
+  const v=verifyResult();
+  const interrupted = (first.ok?'committed':'aborted') + (at.length>1?` (mongos retried; attempt ${at.length} ${last.ok?'committed':'failed'})`:'');
+  const stall = `${S.maxStall} s` + (S.timeouts?` (${S.timeouts} write${S.timeouts>1?'s':''} timed out and ${S.timeouts>1?'were':'was'} not applied)`:'');
+  const lost = v.bad.length ? `MISMATCH: ${v.bad.join('; ')}` : `none (${v.acked} acknowledged writes checked)`;
+  term(`Replay of ${sc.id} finished.
+  interrupted attempt: ${interrupted}
+  final owner:         ${owner}
+  longest write stall: ${stall}
+  lost or doubled:     ${lost}`,'ok');
+  document.querySelectorAll('#scen-table tr').forEach(tr=>tr.classList.remove('running'));
+  $('scen-result').innerHTML=`<b>${sc.id}</b>: demo replay next to the test result
+    <div class="grid">
+      <div class="h"></div><div class="h">Demo replay</div><div class="h">Test</div>
+      <div class="h">Interrupted attempt</div><div>${esc(interrupted)}</div><div>${esc(sc.attempt)}</div>
+      <div class="h">Final owner</div><div>${owner}</div><div>${esc(sc.owner)}</div>
+      <div class="h">Longest write stall</div><div>${esc(stall)}</div><div>${esc(sc.stall)}</div>
+      <div class="h">Lost or doubled</div><div>${esc(lost)}</div><div>${esc(sc.lost)}</div>
+    </div>`;
+}
+
+/* =========================================================
+   COMMANDS
+   ========================================================= */
+function parseKey(s){ s=s.trim(); if(/^maxkey/i.test(s)) return MAXKEY; if(/^minkey/i.test(s)) return MINKEY; const n=parseInt(s,10); return isNaN(n)?null:n; }
+function idArg(c){ const m=c.match(/_id\s*:\s*(-?\d+)/) || c.match(/\b(?:insert|delete|update|find)\s+(-?\d+)/i); return m?parseInt(m[1],10):null; }
+function checkId(id){ if(id===null || id<0 || id>=NDOCS){ term(`Use an _id from 0 to ${NDOCS-1} (that is what the grid shows).`,'err'); return false; } return true; }
+
+function run(raw,opts){
+  opts=opts||{};
+  const c=raw.trim(); if(!c) return;
+  term('> '+c,'in');
+  const lc=c.toLowerCase();
+  if(!replaying && !opts.norecord && !NOT_RECORDED.test(lc)){
+    if(!opts.redo) TL.future=[];          // a new command after stepping back starts a new branch
+    TL.cmds.push({at:S.ticks, cmd:c});
+  }
+  try{
+    if(lc==='help'){ return help(); }
+    if(lc==='back'){ stepBack(); return; }
+    if(lc==='reset'){ init(); term('Cluster reset: 20 docs (_id 0–19) on shard01, chunks [MinKey,12) and [12,MaxKey).'); TL={base:null,cmds:[],future:[],termStart:$('term').innerHTML}; return; }
+    if(/sh\.status|^status$/.test(lc)){ return status(); }
+    if(lc==='pause'){ setPaused(true); return; }
+    if(lc==='play'){ setPaused(false); return; }
+    if(lc==='step'){ tick(true); return; }
+    if(lc==='verify'){ return verify(); }
+    if(/^count|countdocuments/.test(lc)){ return countDocs(); }
+    if(lc==='retry'){
+      if(!S.lastWrite) return term('No write to retry yet. Run an insert, update or delete first.','err');
+      term(`re-sending ${S.lastWrite.op} {_id: ${S.lastWrite.id}} with the same lsid and txnNumber ${S.lastWrite.txn}`,'dim');
+      submit(S.lastWrite.op,S.lastWrite.id,null,S.lastWrite); render(); return;
+    }
+    let m;
+    if((m=lc.match(/^scenario\s+([\w-]+)/))){ runScenario(m[1]); return; }
+    if((m=lc.match(/^timeout\s+(\d+)/))){ S.timeout=Math.max(1,parseInt(m[1],10)); term(`client timeout (maxTimeMS) is now ${S.timeout} s for new operations`); render(); return; }
+    if((m=lc.match(/^(?:advance|sleep)\s+(\d+)/))){ S.clock+=parseInt(m[1],10); term(`clock advanced ${m[1]} s`); if(S.config.backAt!==null && S.clock>=S.config.backAt) restartConfig(); retryBlocked(); rangeDeleterTick(); render(); return; }
+    if(/^kill\s+config/.test(lc)){ killConfig(null); render(); return; }
+    if(/^restart\s+config/.test(lc)){ restartConfig(); render(); return; }
+    if((m=lc.match(/^kill\s+(shard0[12])/))){ killPrimary(m[1]); render(); return; }
+    if((m=lc.match(/^restart\s+(shard0[12])/))){ S.nodes[m[1]]=[true,true,true]; term(`${m[1]}: all nodes up`); render(); return; }
+    if(/configurefailpoint|^failpoint/.test(lc)){
+      const nm=(c.match(/(migrateThreadHang\w+|failMigrationOnRecipient|moveChunkHangAtStep4)/)||[])[1];
+      if(!nm || !(fpLine[nm] || nm===DONOR_FP)){ term('Known failpoints: '+Object.keys(fpLine).concat(DONOR_FP).join(', '),'err'); return; }
+      const off=/"off"|'off'|\soff\b/.test(lc);
+      off?S.failpoints.delete(nm):S.failpoints.add(nm);
+      const where = nm===DONOR_FP ? `on the donor (${MSM}:514)` : `on the recipient (${MDM}:${fpLine[nm]})`;
+      term(`{ count: 0, ok: 1 }  ${nm} is now ${off?'off':'alwaysOn'} ${where}`);
+      render(); return;
+    }
+    if(/splitat|^split\s/.test(lc)){
+      const k=parseKey((c.match(/_id\s*:\s*(-?\d+)/)||c.match(/split\s+(-?\d+)/i)||[])[1]||'');
+      if(k===null) return term('Usage: sh.splitAt("test.items", {_id: 6})','err');
+      const ch=chunkFor(k); if(ch.min===k) return term(`{_id: ${k}} is already a chunk boundary`,'err');
+      if(S.mig && inR(k,S.mig.min,S.mig.max)) return term('That chunk is migrating.','err');
+      if(!S.config.up) return term('MongoServerError: config server unavailable','err');
+      S.chunks.splice(S.chunks.indexOf(ch),1,{min:ch.min,max:k,shard:ch.shard},{min:k,max:ch.max,shard:ch.shard});
+      S.chunks.sort((a,b)=>a.min-b.min); S.version++; refreshRouter();
+      log(ev('config',`splitChunk at {_id: ${k}}`,null,'config/sharding_catalog_manager_chunk_operations.cpp','commitChunkSplit'));
+      term('{ ok: 1 }'); render(); return;
+    }
+    if(/moverange|movechunk/.test(lc)){
+      if(S.gen) return term('A moveRange is already running on this collection (one at a time).','err');
+      if(!S.config.up) return term('MongoServerError: config server unavailable; moveRange goes through it','err');
+      let min=parseKey((c.match(/min\s*:\s*\{\s*_id\s*:\s*(-?\d+|MinKey)/i)||c.match(/moverange\s+(-?\d+|minkey)/i)||[])[1]||'');
+      const to=(c.match(/shard0[12]/i)||[])[0];
+      if(min===null || !to) return term('Usage: db.adminCommand({moveRange: "test.items", min: {_id: 12}, max: {_id: MaxKey}, toShard: "shard02"})','err');
+      const ch=S.chunks.find(x=>x.min===min);
+      if(!ch) return term(`No chunk starts at {_id: ${fmtKey(min)}}. Chunk minimums: ${S.chunks.map(x=>fmtKey(x.min)).join(', ')}`,'err');
+      if(ch.shard===to.toLowerCase()) return term(`That range is already on ${to}.`,'err');
+      if(!S.nodes[ch.shard].some(x=>x)||!S.nodes[to.toLowerCase()].some(x=>x)) return term('Both shards need a primary.','err');
+      S.gen=moveRangeCmd(ch.min,ch.max,ch.shard,to.toLowerCase());
+      term(`moveRange started: [${fmtKey(ch.min)}, ${fmtKey(ch.max)}) ${ch.shard} → ${to}. The reply prints here when it finishes. Try writing to the range while it moves.`,'dim');
+      if(paused && !opts.norecord) term('(paused: press Play or Step)','dim');
+      render(); return;
+    }
+    if(/insert/.test(lc)){ const id=idArg(c); if(checkId(id)) submit('insert',id); render(); return; }
+    if(/delete|remove/.test(lc)){ const id=idArg(c); if(checkId(id)) submit('delete',id); render(); return; }
+    if(/update/.test(lc)){ const id=idArg(c); if(checkId(id)) submit('update',id); render(); return; }
+    if(/find/.test(lc)){ const id=idArg(c); if(checkId(id)) submit('find',id); render(); return; }
+    term('Unknown command. Type help.','err');
+  } catch(err){ term(String(err),'err'); }
+}
+
+function help(){
+  term(
+`Commands (mongosh form or short form):
+  db.adminCommand({moveRange:"test.items", min:{_id:12}, max:{_id:MaxKey}, toShard:"shard02"})
+      short: moveRange 12 shard02
+  db.items.insertOne({_id: 21})      short: insert 21
+  db.items.updateOne({_id: 15}, {$inc:{v:1}})   short: update 15
+  db.items.deleteOne({_id: 14})      short: delete 14
+  db.items.find({_id: 15})           short: find 15
+  db.items.countDocuments({})        short: count   (orphans are not counted)
+  retry                              re-send the last write, same lsid + txnNumber
+  verify                             check every acknowledged write against the owning shard
+  timeout 5                          client timeout (maxTimeMS) for new ops, default 30 s
+  sh.splitAt("test.items", {_id: 6}) short: split 6
+  sh.status()
+  db.adminCommand({configureFailPoint:"migrateThreadHangAtStep4", mode:"alwaysOn"})
+      short: failpoint migrateThreadHangAtStep4 on | off
+      also: failMigrationOnRecipient, ...Step1..Step7, migrateThreadHangAfterSteadyTransition
+      donor: moveChunkHangAtStep4 (pause before the critical section)
+  kill shard01 | kill shard02        kill the primary (replica set fails over)
+  kill config | restart config       take the config server down / bring it back
+  restart shard02                    bring all nodes back
+  scenario donor-commit              replay a kill test (see the table)
+  advance 900                        move the clock (orphanCleanupDelaySecs = 900)
+  play | pause | step | back | reset | help      (← / → keys step back / forward)
+The demo keeps every acknowledged write (majority write concern); w:1 rollback is not modelled.`,'dim');
+}
+function status(){
+  let s=`config server: ${S.config.up?'up':'DOWN'}\nchunks (config.chunks):\n`;
+  S.chunks.forEach(c=>s+=`  [${fmtKey(c.min)}, ${fmtKey(c.max)})  on ${c.shard}\n`);
+  for(const sh of ['shard01','shard02']){
+    const ids=[...S.docs[sh].keys()];
+    const own=ids.filter(id=>owns(sh,id)).length;
+    s+=`${sh}: numOwnedDocuments ${own}, numOrphanedDocs ${ids.length-own}\n`;
+  }
+  s+=`placement version ${S.version}|0; mongos routing cache v${S.router.version}|0${S.router.version<S.version?' (stale)':''}\n`;
+  s+=`range-deletion tasks: ${S.tasks.length?S.tasks.map(t=>`${t.shard} [${fmtKey(t.min)},${fmtKey(t.max)}) ${t.pending?'pending':'ready at t='+t.readyAt}`).join('; '):'none'}`;
+  term(s);
+}
+function countDocs(){
+  let own=0, orph=0;
+  for(const sh of ['shard01','shard02']) for(const id of S.docs[sh].keys()) owns(sh,id)?own++:orph++;
+  term(`${own}   (each shard counts only the documents it owns${orph?`; ${orph} orphan${orph>1?'s':''} on disk not counted`:''})`);
+}
+function verifyResult(){
+  const bad=[];
+  for(let id=0;id<NDOCS;id++){
+    const owner=chunkFor(id).shard, actual=S.docs[owner].get(id), exp=S.ledger.get(id);
+    if(actual!==exp) bad.push(`_id ${id}: expected ${exp===undefined?'absent':'v'+exp}, ${owner} has ${actual===undefined?'nothing':'v'+actual}`);
+  }
+  return {bad, acked:S.acked};
+}
+function verify(){
+  const v=verifyResult();
+  if(v.bad.length) term('Mismatch between acknowledged writes and the owning shards:\n  '+v.bad.join('\n  '),'err');
+  else term(`${v.acked} acknowledged writes; every document on its owning shard matches them. None lost, none applied twice.${S.timeouts?` (${S.timeouts} timed-out write${S.timeouts>1?'s':''} correctly absent.)`:''}`);
+}
+
+/* =========================================================
+   DRAWING (reads state only)
+   ========================================================= */
+const NS='http://www.w3.org/2000/svg';
+const $=id=>document.getElementById(id);
+function el(tag,attrs,parent,text){ const e=document.createElementNS(NS,tag); for(const k in attrs) e.setAttribute(k,attrs[k]); if(text!==undefined) e.textContent=text; if(parent) parent.appendChild(e); return e; }
+const PANEL={ shard01:{x:20,y:150}, shard02:{x:540,y:150} }, PW=440, PH=318;
+const CELL=48, COLS=8;
+function cellXY(shard,id){ const p=PANEL[shard]; return { x:p.x+28+(id%COLS)*CELL, y:p.y+88+Math.floor(id/COLS)*CELL }; }
+const FILL={ owned:['#e1f5ee','#1d9e75','#085041'], incoming:['#eeedfe','#534ab7','#3c3489'], orphan:['#faeeda','#ba7517','#633806'] };
+const DSTATES=['kCreated','kCloning','kCloneCaughtUp','kCriticalSection','kCloneCompleted','kCommittingOnConfig','kDone'];
+const STATES=['kReady','kClone','kCatchup','kSteady','kCommitStart','kEnteredCritSec','kExitCritSec','kDone'];
+
+function drawStatic(){
+  const g=$('g-static'); g.innerHTML='';
+  const L=el('g',{},g);
+  el('text',{x:20,y:28,'font-size':13,'font-weight':600,fill:'#6b6a64'},L,'DOCUMENTS (_id in each square)');
+  [['owned','owned by this shard'],['incoming','copied in, not owned yet'],['orphan','orphan (range deleter will remove)']].forEach(([k,t],i)=>{
+    el('rect',{x:20,y:40+i*22,width:16,height:16,rx:3,fill:FILL[k][0],stroke:FILL[k][1]},L);
+    el('text',{x:44,y:53+i*22,'font-size':12.5,fill:'#22211e'},L,t);
+  });
+  el('rect',{x:20,y:106,width:16,height:16,rx:3,fill:'none',stroke:'#d85a30','stroke-dasharray':'4 3'},L);
+  el('text',{x:44,y:119,'font-size':12.5,fill:'#22211e'},L,'range being migrated');
+  for(const sh of ['shard01','shard02']){
+    const p=PANEL[sh];
+    el('rect',{x:p.x,y:p.y,width:PW,height:PH,rx:14,fill:'#fff',stroke:'#d9d7cf'},g);
+  }
+}
+
+function render(){
+  const g=$('g-dyn'); g.innerHTML='';
+  const m=S.mig;
+  // mongos
+  const stale=S.router.version<S.version;
+  el('rect',{x:300,y:22,width:200,height:52,rx:10,fill:'#f1efe8',stroke:'#b4b2a9'},g);
+  el('text',{x:400,y:44,'text-anchor':'middle','font-size':14,'font-weight':600},g,'mongos');
+  el('text',{x:400,y:63,'text-anchor':'middle','font-size':11.5,fill:stale?'#d85a30':'#6b6a64','font-weight':stale?600:400},g,`routing cache v${S.router.version}|0${stale?' (stale)':''}`);
+  if(S.blocked.length){
+    const shown=S.blocked.slice(0,5).map(b=>(b.client?b.client.name+':':'')+b.op+' '+b.id).join(', ')+(S.blocked.length>5?' …':'');
+    el('text',{x:400,y:94,'text-anchor':'middle','font-size':12,fill:'#a32d2d','font-weight':600},g,`waiting: ${shown}`);
+  }
+  el('text',{x:400,y:112,'text-anchor':'middle','font-size':11,fill:'#6b6a64'},g,
+    `longest write stall ${S.maxStall} s · timed out ${S.timeouts} · client timeout ${S.timeout} s`);
+  if(S.clients.length && S.clients.some(c=>!c.stop))
+    el('text',{x:400,y:128,'text-anchor':'middle','font-size':11,fill:'#185fa5'},g,'clients writing: A → [12, MaxKey), B → [MinKey, 12)');
+  // config server
+  const cx=620,cy=14, down=!S.config.up;
+  el('rect',{x:cx,y:cy,width:360,height:28+S.chunks.length*20,rx:10,fill:down?'#fcebeb':'#faeeda',stroke:down?'#a32d2d':'#ba7517','stroke-dasharray':down?'5 3':'none'},g);
+  el('text',{x:cx+12,y:cy+20,'font-size':13,'font-weight':600,fill:down?'#791f1f':'#633806'},g,
+    down ? `config server · DOWN${S.config.backAt!==null?` (back in ${Math.max(0,S.config.backAt-S.clock)} s)`:''}` : `config server · config.chunks · v${S.version}|0`);
+  S.chunks.forEach((c,i)=>{
+    const moving=m && c.min===m.min && c.max===m.max;
+    el('text',{x:cx+16,y:cy+42+i*20,'font-size':12.5,'font-family':'var(--mono)',fill:down?'#b4b2a9':moving?'#d85a30':'#412402','font-weight':moving?600:400},g,
+      `[${fmtKey(c.min)}, ${fmtKey(c.max)})  →  ${c.shard}${moving?(m.committed?'   (just committed)':'   (migrating)'):''}`);
+  });
+
+  for(const sh of ['shard01','shard02']){
+    const p=PANEL[sh];
+    const role = m ? (m.from===sh?'DONOR':m.to===sh?'RECIPIENT':'') : '';
+    el('text',{x:p.x+18,y:p.y+28,'font-size':16,'font-weight':600},g,sh);
+    if(role) el('text',{x:p.x+92,y:p.y+28,'font-size':12,'font-weight':600,fill:role==='DONOR'?'#534ab7':'#1d9e75'},g,role+(m.attempt>1?` · attempt ${m.attempt}`:''));
+    let st='';
+    if(m && m.to===sh) st='MigrationDestinationManager: '+m.r+(m.hang?'  (hanging at failpoint)':'');
+    else if(m && m.from===sh) st=m.phase;
+    el('text',{x:p.x+18,y:p.y+50,'font-size':12.5,fill:'#6b6a64'},g,st);
+    for(let i=0;i<3;i++){
+      const up=S.nodes[sh][i], pri=S.primary[sh]===i && up;
+      const nx=p.x+PW-100+i*30, ny=p.y+24;
+      el('circle',{cx:nx,cy:ny,r:10,fill:!up?'#fcebeb':pri?'#22211e':'#fff',stroke:!up?'#a32d2d':'#888780'},g);
+      el('text',{x:nx,y:ny+4,'text-anchor':'middle','font-size':10,fill:!up?'#a32d2d':pri?'#fff':'#444'},g,!up?'×':pri?'P':'S');
+    }
+    if(S.crit[sh]){
+      const cs=S.crit[sh];
+      const label = cs==='unknown' ? 'METADATA UNKNOWN: whole collection waits for recovery'
+        : cs==='commit' ? 'CRITICAL SECTION: whole collection, writes + reads blocked'
+        : cs==='catchup' ? 'CRITICAL SECTION: whole collection, writes blocked' : 'RECIPIENT CRITICAL SECTION: writes blocked';
+      el('rect',{x:p.x+12,y:p.y+60,width:PW-24,height:20,rx:5,fill:'#fcebeb',stroke:'#a32d2d'},g);
+      el('text',{x:p.x+22,y:p.y+74,'font-size':12,'font-weight':600,fill:'#791f1f'},g,'🔒 '+label);
+    }
+    for(let id=0;id<NDOCS;id++){
+      const {x,y}=cellXY(sh,id);
+      const ownsRange=owns(sh,id);
+      el('rect',{x:x-2,y:y-2,width:CELL-4,height:CELL-4,rx:6,fill:ownsRange?'#f4fbf8':'#fafaf8',stroke:'#ecebe5'},g);
+      const ds=docState(sh,id);
+      if(ds!=='none' && !S.arriving[sh].has(id)){
+        const [f,s,t]=FILL[ds];
+        el('rect',{x:x+3,y:y+3,width:CELL-14,height:CELL-14,rx:5,fill:f,stroke:s,'stroke-width':1.4,id:`d-${sh}-${id}`},g);
+        el('text',{x:x+CELL/2-4,y:y+CELL/2+1,'text-anchor':'middle','font-size':13,'font-weight':600,fill:t},g,id);
+      } else {
+        el('text',{x:x+CELL/2-4,y:y+CELL/2+1,'text-anchor':'middle','font-size':11,fill:'#cfcdc4'},g,id);
+      }
+    }
+    if(m){
+      for(let id=0;id<NDOCS;id++) if(inR(id,m.min,m.max)){
+        const {x,y}=cellXY(sh,id);
+        el('rect',{x:x-2,y:y-2,width:CELL-4,height:CELL-4,rx:6,fill:'none',stroke:'#d85a30','stroke-dasharray':'4 3'},g);
+      }
+    }
+    // Fixed slots so a badge never moves when another one appears or goes away:
+    // slot 0 = coordinator doc (donor) / recovery doc (recipient), slot 1 = _transferMods buffer, slots 2+ = range-deletion tasks.
+    const badges=[];
+    if(m && m.from===sh && m.coordDoc) badges[0]=['config.migrationCoordinators doc','#eeedfe','#3c3489'];
+    if(m && m.to===sh && m.recoveryDoc) badges[0]=['recipient recovery document','#e1f5ee','#085041'];
+    if(m && m.from===sh && m.tracking && !m.failed) badges[1]=[`_transferMods buffer: ${m.mods.length?m.mods.map(o=>o.op[0]+o.id).join(' '):'empty'}`,'#e6f1fb','#0c447c'];
+    S.tasks.filter(t=>t.shard===sh).forEach((t,k)=>badges[2+k]=[`range deletion [${fmtKey(t.min)},${fmtKey(t.max)}): ${t.pending?'pending':S.clock>=t.readyAt?'running':'ready in '+(t.readyAt-S.clock)+' s'}`,'#faeeda','#854f0b']);
+    badges.forEach((b,i)=>{
+      if(!b) return;
+      const [t,f,c]=b;
+      const bx=p.x+14+(i%2)*212, by=p.y+240+Math.floor(i/2)*22;
+      el('rect',{x:bx,y:by,width:206,height:18,rx:4,fill:f,stroke:c,'stroke-width':.6},g);
+      el('text',{x:bx+6,y:by+13,'font-size':11,fill:c},g,t.length>36?t.slice(0,35)+'…':t);
+    });
+  }
+  const phase=m?m.r:'';
+  const cloneOn=phase==='kClone', modsOn=['kCatchup','kSteady','kCommitStart'].includes(phase);
+  el('line',{x1:466,y1:250,x2:534,y2:250,stroke:cloneOn?'#534ab7':'#d9d7cf','stroke-width':cloneOn?3:1.5,'marker-end':'url(#ah)'},g);
+  el('text',{x:500,y:242,'text-anchor':'middle','font-size':10.5,fill:cloneOn?'#534ab7':'#b4b2a9'},g,'_migrateClone');
+  el('line',{x1:466,y1:310,x2:534,y2:310,stroke:modsOn?'#185fa5':'#d9d7cf','stroke-width':modsOn?3:1.5,'marker-end':'url(#ah)'},g);
+  el('text',{x:500,y:302,'text-anchor':'middle','font-size':10.5,fill:modsOn?'#185fa5':'#b4b2a9'},g,'_transferMods');
+  el('text',{x:500,y:345,'text-anchor':'middle','font-size':10,fill:'#b4b2a9'},g,'recipient pulls');
+
+  // donor state row (MigrationSourceManager::State, migration_source_manager.h:205)
+  const dy=506;
+  el('text',{x:20,y:dy-8,'font-size':12,'font-weight':600,fill:'#6b6a64'},g,'DONOR STATE (MigrationSourceManager::State)');
+  if(m && m.donorNote) el('text',{x:318,y:dy-8,'font-size':11.5,'font-weight':600,fill:'#a32d2d'},g,'· '+m.donorNote);
+  const dw=136;
+  DSTATES.forEach((s,i)=>{
+    const x=20+i*(dw+4);
+    const dsx = m ? (m.donorDied || m.ds) : null;
+    const idx = m ? DSTATES.indexOf(dsx) : -1;
+    const cur = m && dsx===s, done = m && idx>i;
+    const bad = cur && (m.donorDied || m.failed || (s==='kDone' && m.donorNote));
+    el('rect',{x,y:dy,width:dw,height:30,rx:6,fill:bad?'#fcebeb':cur?'#534ab7':done?'#eeedfe':'#fff',stroke:bad?'#a32d2d':'#b4b2a9','stroke-dasharray':(bad&&m.donorDied)?'4 3':'none'},g);
+    el('text',{x:x+dw/2,y:dy+19,'text-anchor':'middle','font-size':11.5,'font-weight':cur?600:400,fill:bad?'#a32d2d':cur?'#fff':'#22211e'},g,(bad&&m.donorDied?'× ':'')+s);
+  });
+
+  const ty=566;
+  el('text',{x:20,y:ty-8,'font-size':12,'font-weight':600,fill:'#6b6a64'},g,'RECIPIENT STATE (MigrationDestinationManager::State)');
+  const w=118;
+  STATES.forEach((s,i)=>{
+    const x=20+i*(w+4);
+    const idx=m?STATES.indexOf(m.r):-1;
+    const cur=m && m.r===s, done=m && idx>i;
+    const donorSet = s==='kCommitStart'||s==='kExitCritSec';
+    el('rect',{x,y:ty,width:w,height:30,rx:6,fill:cur?'#1d9e75':done?'#e1f5ee':'#fff',stroke:donorSet?'#d85a30':'#b4b2a9','stroke-dasharray':donorSet?'4 3':'none'},g);
+    el('text',{x:x+w/2,y:ty+19,'text-anchor':'middle','font-size':11.5,'font-weight':cur?600:400,fill:cur?'#fff':'#22211e'},g,s);
+  });
+  if((m && m.failed) || (!m && S.lastFailed)){
+    el('text',{x:20,y:ty+52,'font-size':12.5,'font-weight':600,fill:'#a32d2d'},g,'kFail: attempt aborted, range stays on the donor'+(S.gen?' (mongos may retry)':''));
+  } else {
+    el('text',{x:20,y:ty+52,'font-size':11.5,fill:'#6b6a64'},g,'Recipient: dashed = moved forward by a donor command on another thread (startCommit, exitCriticalSection). Solid = the migrate thread.');
+  }
+  $('clock').textContent=`t = ${S.clock} s · step ${S.ticks}`;
+}
+
+/* --- animations --- */
+function fly(from,to,id,kind){
+  if(replaying) return;
+  S.arriving[to].add(id);
+  const a=cellXY(from,id), b=cellXY(to,id);
+  const g=$('g-fly');
+  const col= kind==='mod' ? ['#e6f1fb','#185fa5','#0c447c'] : FILL.incoming;
+  const grp=el('g',{},g);
+  el('rect',{x:0,y:0,width:CELL-14,height:CELL-14,rx:5,fill:col[0],stroke:col[1],'stroke-width':1.6},grp);
+  el('text',{x:(CELL-14)/2,y:(CELL-14)/2+5,'text-anchor':'middle','font-size':13,'font-weight':600,fill:col[2]},grp,id);
+  const dur=Math.max(250,delay*0.7), t0=performance.now();
+  const st=S;
+  function step(t){
+    const k=Math.min(1,(t-t0)/dur), e=k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;
+    const x=a.x+3+(b.x-a.x)*e, y=a.y+3+(b.y-a.y)*e - Math.sin(Math.PI*e)*40;
+    grp.setAttribute('transform',`translate(${x},${y})`);
+    if(k<1) requestAnimationFrame(step); else { grp.remove(); st.arriving[to].delete(id); if(st===S) render(); }
+  }
+  requestAnimationFrame(step);
+}
+function pulse(shard,id){
+  if(replaying) return;
+  setTimeout(()=>{ const r=$(`d-${shard}-${id}`); if(!r) return;
+    // scale around the square's own centre (SVG defaults to the centre of the whole drawing)
+    r.style.transformBox='fill-box'; r.style.transformOrigin='center';
+    r.animate([{transform:'scale(1)'},{transform:'scale(1.18)'},{transform:'scale(1)'}],{duration:400}); },0);
+}
+
+/* --- text panels --- */
+function log(e){
+  const d=document.createElement('div');
+  const src=e.file?`${e.file}${e.line?':'+e.line:''}${e.fn?' '+e.fn:''}`:'';
+  d.innerHTML=`<span class="who who-${e.who}">${e.who}</span> <span class="id">${e.id?'['+e.id+'] ':''}</span>${esc(e.msg)} <span class="f">${esc(src)}</span>`;
+  $('log').appendChild(d); $('log').scrollTop=1e9;
+}
+function showNow(e){
+  $('now-msg').textContent=`${e.who}: ${e.msg}`;
+  $('now-id').textContent=e.id?`log id ${e.id}`:'';
+  $('now-src').textContent=e.file?`${e.file}${e.line?' line '+e.line:''} · ${e.fn||''}`:'';
+}
+function term(s,cls){ const d=document.createElement('div'); if(cls) d.className=cls; d.textContent=s; $('term').appendChild(d); $('term').scrollTop=1e9; }
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+/* --- findings (from the kill tests) --- */
+const FINDINGS=[
+  { html:'Writes are never refused during clone and catch-up. They go to the donor, which records them, and the recipient pulls them later. In steady state the recipient keeps pulling them even while the donor is paused.',
+    try:['failpoint moveChunkHangAtStep4 on','moveRange 12 shard02','insert 21','update 15','…watch kSteady pull them…','failpoint moveChunkHangAtStep4 off'] },
+  { html:'The critical section blocks writes to the <b>whole collection</b> on the donor, not only to the moving range. Reads keep working until the commit phase, which starts just before the commit is sent to the config server.',
+    try:['failpoint migrateThreadHangAtStep6 on','moveRange 12 shard02','…wait for the 🔒…','update 3','find 3','failpoint migrateThreadHangAtStep6 off'] },
+  { html:'A write that times out in the critical section is not applied; nothing is half-done.',
+    try:['timeout 5','failpoint migrateThreadHangAtStep6 on','moveRange 12 shard02','…wait for the 🔒…','update 3','…5 s…','verify','failpoint migrateThreadHangAtStep6 off'], scen:['config-commit-long'] },
+  { html:'Ownership changes at a single point: the config server\'s commit. Before it, the donor serves everything. After it, the recipient does, and stale routers find out by getting an error from the donor and refreshing.',
+    note:'Watch the mongos box: its routing cache goes “stale” at the commit and refreshes on the first StaleConfig.', try:['sh.status()'], scen:['donor-commit'] },
+  { html:'Orphans exist but are invisible to queries through <code>mongos</code>, and they\'re deleted after <code>orphanCleanupDelaySecs</code>.',
+    try:['…after a migration…','sh.status()','count','find 15','advance 900','sh.status()'] },
+  { html:'Retryable writes stay exactly-once across a migration.',
+    try:['update 15','moveRange 12 shard02','…wait for { ok: 1 }…','retry','verify'] },
+  { html:'No acknowledged write was lost or applied twice in any node-kill scenario, with majority write concern and retryable writes. Writes with <code>w: 1</code> were not tested; a killed primary can roll those back, which is a replication effect, not a migration one.',
+    note:'Every replay ends with the same check as verify. The demo models majority write concern only.', try:['verify'] },
+  { html:'A crash before the config server commit means abort; after it means commit. The new primary recovers the decision by asking the config server who owns the range.',
+    scen:['donor-critsec','donor-commit'] },
+  { html:'The client\'s answer can hide what happened. <code>mongos</code> retried <code>moveRange</code> after aborted attempts, so the command returned <code>ok</code>. The logs, not the command\'s reply, show that the first attempt aborted.',
+    note:'In a replay, compare the moveRange reply in mongosh with the Event log.', scen:['recipient-clone','donor-clone'] },
+  { html:'A config server outage during the commit stalls the donor\'s whole collection until the config server is back, because the donor either waits for the commit or, after giving up, needs the config server to settle the outcome.',
+    scen:['config-commit','config-commit-long'] },
+  { html:'The losing side always cleaned up. After an abort, the recipient deleted its partial copy; after a commit, the donor deleted its orphans.',
+    scen:['recipient-clone'], try:['…after it commits…','advance 900'] },
+];
+function buildFindings(){
+  const ol=$('findings-list');
+  FINDINGS.forEach(f=>{
+    const li=document.createElement('li');
+    li.innerHTML=f.html;
+    if(f.note){ const n=document.createElement('div'); n.className='note'; n.textContent=f.note; li.appendChild(n); }
+    if(f.try || f.scen){
+      const row=document.createElement('div'); row.className='try';
+      const lbl=document.createElement('span'); lbl.className='lbl'; lbl.textContent='Try:'; row.appendChild(lbl);
+      (f.scen||[]).forEach(id=>{ const b=document.createElement('button'); b.className='scen'; b.textContent='▶ '+id; b.onclick=()=>runScenario(id); row.appendChild(b); });
+      (f.try||[]).forEach(c=>{
+        if(c.startsWith('…')){ const s=document.createElement('span'); s.className='gap'; s.textContent=c; row.appendChild(s); return; }
+        const b=document.createElement('button'); b.textContent=c; b.onclick=()=>run(c); row.appendChild(b);
+      });
+      li.appendChild(row);
+    }
+    ol.appendChild(li);
+  });
+}
+function buildScenarioTable(){
+  const tb=document.querySelector('#scen-table tbody');
+  SCEN.forEach(s=>{
+    const tr=document.createElement('tr'); tr.dataset.id=s.id;
+    tr.innerHTML=`<td><button>▶ Replay</button></td><td class="n">${s.id}</td><td>${esc(s.what)}</td><td>${esc(s.attempt)}</td><td>${esc(s.owner)}</td><td>${esc(s.stall)}</td><td>${esc(s.lost)}</td>`;
+    tr.querySelector('button').onclick=()=>runScenario(s.id);
+    tb.appendChild(tr);
+  });
+}
+
+/* --- wiring --- */
+function setPaused(p){ paused=p; $('btn-play').textContent=p?'Play':'Pause'; }
+function init(){
+  S=freshState();
+  for(let i=0;i<20;i++){ S.docs.shard01.set(i,0); S.ledger.set(i,0); }
+  $('log').innerHTML='';
+  $('g-fly').innerHTML='';
+  document.querySelectorAll('#scen-table tr').forEach(tr=>tr.classList.remove('running'));
+  showNow({who:'ready',msg:'20 docs on shard01. Two chunks: [MinKey,12) and [12,MaxKey). Try: moveRange 12 shard02, or replay a kill test.',file:''});
+  render();
+}
+const CHIPS=[
+  'moveRange 12 shard02','insert 21','update 15','delete 14','find 15','count','retry','verify',
+  'failpoint migrateThreadHangAtStep4 on','failpoint migrateThreadHangAtStep4 off',
+  'kill shard02','kill shard01','kill config','restart config','restart shard02',
+  'sh.status()','advance 900','reset','help'
+];
+const hist=[]; let hi=0;
+window.addEventListener('DOMContentLoaded',()=>{
+  drawStatic(); init(); buildScenarioTable(); buildFindings();
+  CHIPS.forEach(c=>{ const b=document.createElement('button'); b.className='chip'; b.textContent=c; b.onclick=()=>{ run(c); }; $('chips').appendChild(b); });
+  $('run').onclick=()=>{ const v=$('cmd').value; hist.push(v); hi=hist.length; $('cmd').value=''; run(v); };
+  $('cmd').addEventListener('keydown',e=>{
+    if(e.key==='Enter') $('run').click();
+    else if(e.key==='ArrowUp'&&hi>0){ hi--; $('cmd').value=hist[hi]; e.preventDefault(); }
+    else if(e.key==='ArrowDown'){ hi=Math.min(hist.length,hi+1); $('cmd').value=hist[hi]||''; }
+  });
+  $('btn-play').onclick=()=>setPaused(!paused);
+  $('btn-step').onclick=()=>{ setPaused(true); tick(true); };
+  $('btn-back').onclick=()=>stepBack();
+  document.addEventListener('keydown',e=>{
+    if(e.target.tagName==='INPUT') return;
+    if(e.key==='ArrowLeft'){ stepBack(); e.preventDefault(); }
+    else if(e.key==='ArrowRight'){ setPaused(true); tick(true); e.preventDefault(); }
+  });
+  $('btn-ff').onclick=()=>run('advance 900');
+  $('speed').oninput=e=>{ delay=+e.target.value; };
+  term('MongoDB 8.0.34 (simulated) · test.items sharded on {_id: 1}');
+  term('Try: moveRange 12 shard02, then insert 21 or delete 14 while it copies. Or ▶ replay a kill test. Type help for everything.','dim');
+  TL.termStart=$('term').innerHTML;
+  loop();
+});
+</script>
+</body>
+</html>
